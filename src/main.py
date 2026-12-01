@@ -59,10 +59,11 @@ def log_classes(labels) -> None:
 
 
 def log_result(entry: dict) -> None:
+    points, total = entry["points"], entry["totalPoints"]
     sly.logger.info(
-        f"{entry['name']}: {entry['points']:,} points written to {entry['file']} ({entry['size'] / 2**30:.2f} GiB) "
-        f"in {entry['seconds']} s; {entry['labeledPoints']:,} labelled, {entry['unlabeledPoints']:,} unlabelled, "
-        f"{entry['overlapPoints']:,} in several objects (the figure updated last wins)",
+        f"{entry['name']}: {points:,}{'' if points == total else f' of its {total:,}'} points written to {entry['file']} "
+        f"({entry['size'] / 2**30:.2f} GiB) in {entry['seconds']} s; {entry['labeledPoints']:,} labelled, "
+        f"{entry['unlabeledPoints']:,} unlabelled, {entry['overlapPoints']:,} in several objects (the figure updated last wins)",
         # The per-object counts can run to thousands of entries: they stay in report.json.
         extra={"report": {k: v for k, v in entry.items() if k != "objects"}},
     )
@@ -72,6 +73,8 @@ def log_result(entry: dict) -> None:
         sly.logger.warning(f"  figures not exported: {entry['skippedFigures']}")
     if entry.get("ignoredIndices"):
         sly.logger.warning(f"  {entry['ignoredIndices']} point indices name no point of the cloud")
+    if points == 0:
+        sly.logger.warning(f"  {entry['file']} holds no points: the point cloud has no labelled points")
 
 
 def upload(api: sly.Api, team_id: int, local: Path, remote: str):
@@ -98,11 +101,19 @@ def main() -> None:
     project = api.project.get_info_by_id(project_id)
     if project is None:
         raise RuntimeError(f"Project {project_id} was not found")
-    sly.logger.info(f"Exporting project {project.name!r} ({project.id}) as {settings.format.upper()}")
+    sly.logger.info(
+        f"Exporting project {project.name!r} ({project.id}) as {settings.format.upper()}: "
+        + ("only the labelled points" if settings.labeled_only else "every point")
+    )
     w.workflow_input(api, project.id)
 
     labels = class_labels(api.object_class.get_list(project.id), settings.overrides)
     if not labels:
+        if settings.labeled_only:
+            raise RuntimeError(
+                "The project has no point cloud classes, so no point is labelled: choose all points in the export "
+                "settings to export the point clouds unlabelled"
+            )
         sly.logger.warning("The project has no point cloud classes: every point is written unlabelled (class 0)")
     log_classes(labels)
     for warning in mapping_warnings(labels):
@@ -126,7 +137,7 @@ def main() -> None:
                 local.unlink()
             sly.logger.info(f"Exporting {ds_path}/{cloud.name} (id {cloud.id})")
             try:
-                result = export_cloud(api, cloud, labels, settings.format, local, work_dir)
+                result = export_cloud(api, cloud, labels, settings.format, local, work_dir, labeled_only=settings.labeled_only)
                 entry = {"dataset": ds_path, **describe(result, labels, cloud)}
                 log_result(entry)
                 info = upload(api, team_id, local, f"{remote_root}{ds_path}/{name}")
@@ -142,6 +153,7 @@ def main() -> None:
     report = {
         "project": {"id": project.id, "name": project.name},
         "format": settings.format,
+        "points": "labeled" if settings.labeled_only else "all",
         "classes": [
             {"name": l.name, "classification": l.index, "semantic": l.semantic, "indexFrom": l.source}
             for l in sorted(labels.values(), key=lambda l: (l.index, l.name))
@@ -152,8 +164,8 @@ def main() -> None:
     report_info = api.file.upload(team_id, str(report_path), remote_root + REPORT_NAME)
     total = sum(r["points"] for r in reports)
     sly.logger.info(
-        f"Exported {len(reports)} point cloud(s), {total:,} points, {sum(r['size'] for r in reports) / 2**30:.2f} GiB "
-        f"to Team Files {remote_root}"
+        f"Exported {len(reports)} point cloud(s), {total:,} {'labelled ' if settings.labeled_only else ''}points, "
+        f"{sum(r['size'] for r in reports) / 2**30:.2f} GiB to Team Files {remote_root}"
     )
     output = uploaded[0] if len(uploaded) == 1 else report_info
     if task_id is not None:

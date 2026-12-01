@@ -1,1 +1,4 @@
 supervisely==6.74.62
+# Only labeled points: the engine's LAS / LAZ file is filtered with laspy (LAZ through lazrs, on every core).
+laspy[lazrs]==2.7.0
+lazrs==0.8.2

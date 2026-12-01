@@ -19,17 +19,22 @@
 # Overview
 
 Exports a **point cloud** project (or one dataset with its nested datasets) for tools outside Supervisely: **one file
-per point cloud** with **every point at full resolution**, its **class** and its **object**, as **LAZ** (default),
-**LAS** or **PLY**.
+per point cloud** with its **labeled points** (default) or **every point**, at full resolution, each with its
+**class** and its **object**, as **LAZ** (default), **LAS** or **PLY**.
 
 - Each point gets the class index of the object it belongs to in `classification` and the object's number in
-  `instance_id`; a point no object holds gets class 0, instance 0.
+  `instance_id`. A point no object holds is left out, or, with **All points**, written with class 0, instance 0.
 - The point's own values are kept: colour, intensity and the scan's other attributes (normals, curvature, …).
 - Large streamed point clouds (imported as an octree) are read where Supervisely serves them, labelled by their
   segmentation objects, and written as they are read: the task holds about 1.4 GB of memory whatever the size of the
-  cloud. A cloud of 728 million points with normals took 2 min 15 s and gave a 9.2 GB LAZ, then the upload.
+  cloud. A cloud of 728 million points with normals took 2 min 15 s and gave a 9.2 GB LAZ of every point, then the
+  upload.
 - Point cloud files (PCD and the other formats of a regular point cloud project) are exported the same way, labelled
   by the point indices of their segmentation objects.
+- Only labeled points: every point is written first, as for **All points**, then the labelled ones are copied into
+  the file that is uploaded, a few million points at a time (about 350 MB of memory). The copy adds time: 85 s after
+  the engine's 53 s for a streamed cloud of 265 million points with 17 attributes, nearly all of them labelled. A
+  project without point cloud classes stops the export at once: nothing could be labelled.
 
 Only point cloud segmentation objects (classes of shape `Point Cloud`) label points. Cuboids and other shapes are
 not exported.
@@ -38,7 +43,8 @@ not exported.
 
 1. Open the context menu of a **Point Clouds** project or dataset → `Download as` →
    `Export Point Clouds to LAS / LAZ / PLY`.
-2. Choose the format and, if needed, the class indices (see [below](#Classes-and-objects)), and press **Run**.
+2. Choose the format, which points to export (only the labeled ones, or all) and, if needed, the class indices (see
+   [below](#Classes-and-objects)), and press **Run**.
 3. When the task finishes, download the result from the `Tasks` page, or from `Team Files` → `tmp` → `supervisely` →
    `export` → `Export point clouds to LAS` → `<task id>_<project id>_<project name>/`.
 
@@ -56,7 +62,7 @@ not exported.
 |---|---|
 | `X Y Z` | the point's position as Supervisely stores it, on the cloud's position grid (the scale is the grid step, 0.1 mm for a cloud imported with the default precision), so the export rounds nothing |
 | `intensity`, `red green blue` | 16-bit: 8-bit colour times 256, intensity in 0..1 times 65535, integer values as they are |
-| `classification` | the class index of the point's object, 0 for unlabeled points |
+| `classification` | the class index of the point's object; 0 for unlabeled points, which only **All points** writes |
 | `instance_id` (extra bytes, `uint32`) | the object's number in its class, 0 for semantic classes and unlabeled points |
 | other extra bytes | the scan's attributes, e.g. `normalX normalY normalZ`, in their own type |
 
@@ -65,15 +71,19 @@ LAZ is the LASzip-compatible compressed form of the same file; PDAL, CloudCompar
 **PLY**: binary little-endian, `x y z` (`double`), `red green blue`, `intensity`, `classification` (`uchar`),
 `instance_id` (`uint`) and the attributes as vertex properties.
 
-Points are written in the order Supervisely stores them, not in the order of the original file.
+Points are written in the order Supervisely stores them, not in the order of the original file. With only labeled
+points the header (point count, bounds) describes the points written.
 
-`report.json` lists every class with its index and whether it is semantic, and for every point cloud the points
-written, labelled and unlabelled, the points held by several objects, the points of each class and of each object,
-the file size and the time it took.
+`report.json` lists every class with its index and whether it is semantic, and which points were exported
+(`"points": "labeled"` or `"all"`); for every point cloud the points written to its file (`points`, of `totalPoints`
+in the cloud) and the points of each class in it, the cloud's labelled and unlabelled points, the points held by
+several objects, the points of each object, the file size and the time it took. A cloud without labelled points
+gets a file without points.
 
 # Classes and objects
 
-**Class index** (`classification`, 0–255; 0 is the unlabeled points):
+**Class index** (`classification`, 0–255; 0 is the unlabeled points: a class given 0 in the modal is exported as
+unlabeled):
 
 1. the index given in the modal window, one `class name: index` per line, for example `pallet: 21`;
 2. else the number the class description starts with, followed by `·`, `•`, `∙`, `-` or `.`, for example
@@ -104,8 +114,8 @@ takes that class (editing only the object, such as its tags, changes nothing). T
 - A streamed cloud is read by the user who runs the export, with that user's access to the project. A read that
   fails (a dropped connection, an API restart) is retried for up to 10 minutes.
 - The file of each point cloud is written to the task's disk before it is uploaded to Team Files: the agent needs
-  free disk of about the output size (LAS is several times larger than LAZ). It is removed once uploaded, or when
-  the export or upload fails.
+  free disk of about the output size (LAS is several times larger than LAZ); with only labeled points, of the file of
+  every point and the labelled one together. Both are removed once uploaded, or when the export or upload fails.
 - The objects of a streamed cloud are held in memory while it is written (8 bytes a cell); the task log shows how
   many cells they hold, and the export stops with a message before reading them when they would not fit beside the
   export's own ~2 GB.

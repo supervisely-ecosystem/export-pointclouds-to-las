@@ -1,6 +1,6 @@
 <div>
     <sly-field title="Format"
-               description="One file per point cloud with every point: its class in classification, its object in instance_id">
+               description="One file per point cloud: each point's class in classification, its object in instance_id">
         <div class="fflex" style="flex-direction: column; align-items: flex-start">
             <el-radio class="radio" v-model="state.format" label="laz">
                 LAZ: compressed LAS 1.4
@@ -10,6 +10,17 @@
             </el-radio>
             <el-radio class="radio" v-model="state.format" label="ply" style="margin-left: 0;">
                 PLY: binary, the same fields as vertex properties
+            </el-radio>
+        </div>
+    </sly-field>
+    <sly-field title="Points"
+               description="Which points of each point cloud the file holds">
+        <div class="fflex" style="flex-direction: column; align-items: flex-start">
+            <el-radio class="radio" v-model="state.points" label="labeled">
+                Only labeled points: the points of point cloud segmentation objects
+            </el-radio>
+            <el-radio class="radio" v-model="state.points" label="all" style="margin-left: 0;">
+                All points: the points no object holds too, with class 0
             </el-radio>
         </div>
     </sly-field>
