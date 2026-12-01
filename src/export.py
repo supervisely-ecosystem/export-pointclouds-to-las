@@ -4,7 +4,8 @@ A streamed (octree) cloud is read where the platform serves it, with HTTP Range 
 app, and its `point_cloud_octree` figures label it through their cell files. A point cloud file (PCD) is downloaded,
 packed by the engine on the local disk with its exact positions, and labelled by the point indices of its
 `point_cloud` figures, the numbering the labeling tool gives its points. Either way the engine streams every point,
-at full resolution, into the output file.
+at full resolution, into the output file; for only the labelled points it streams them into a scratch file, whose
+points of class above 0 are then copied into the output file (`src.only_labeled`).
 """
 
 from __future__ import annotations
@@ -26,7 +27,8 @@ import requests
 import supervisely as sly
 import supervisely_pointcloud as spc
 
-from src.labels import ClassLabel, FigurePlan, class_counts, plan_figures
+from src.labels import UNLABELED, ClassLabel, FigurePlan, class_counts, plan_figures
+from src.only_labeled import copy_labeled
 from src.resources import cells_need, check_cells_memory, memory_limit
 from src.settings import FORMATS
 
@@ -138,15 +140,21 @@ def download_cells(api: sly.Api, cloud_id: int, tree_revision: str, files: List[
 @dataclass
 class Result:
     path: Path
+    # The engine's summary: every point of the cloud.
     summary: Dict[str, Any]
     plan: FigurePlan
     streamed: bool
+    # What the file holds (every point, or the labelled ones): points, size, points per class.
+    points: int
+    size: int
+    classes: List[Dict[str, int]]
+    seconds: float
 
 
-def run_engine(job: Callable[[spc.CancelToken], Dict[str, Any]]) -> Dict[str, Any]:
-    """Runs an engine call in a worker thread so that a stop request (SIGTERM / SIGINT, delivered to the main thread)
-    cancels it: the engine then removes its partial output. A Docker agent's Stop kills the process outright instead,
-    so no cancel runs there and the partial file stays in the task's folder."""
+def run_engine(job: Callable[[spc.CancelToken], Any]) -> Any:
+    """Runs an engine call (or the copy of the labelled points) in a worker thread so that a stop request (SIGTERM /
+    SIGINT, delivered to the main thread) cancels it: it then removes its partial output. A Docker agent's Stop kills
+    the process outright instead, so no cancel runs there and the partial file stays in the task's folder."""
     token = spc.CancelToken()
     previous = {}
 
@@ -171,8 +179,8 @@ def run_engine(job: Callable[[spc.CancelToken], Dict[str, Any]]) -> Dict[str, An
             signal.signal(sig, handler)
 
 
-def progress_bar(name: str, total: int):
-    bar = sly.tqdm_sly(desc=f"Exporting {name}", total=total, unit="points", unit_scale=True, unit_divisor=1000)
+def progress_bar(desc: str, total: int):
+    bar = sly.tqdm_sly(desc=desc, total=total, unit="points", unit_scale=True, unit_divisor=1000)
     state = {"done": 0}
 
     def report(stage: str, done: int, total: int) -> None:
@@ -190,67 +198,100 @@ def export_cloud(
     fmt: str,
     output: Path,
     work_dir: Path,
+    labeled_only: bool = False,
     threads: Optional[int] = None,
     readers: int = 8,
 ) -> Result:
-    """Writes `cloud` (`api.pointcloud.get_info_by_id`) with its labels as `output` in `fmt`."""
+    """Writes `cloud` (`api.pointcloud.get_info_by_id`) with its labels as `output` in `fmt`: every point, or with
+    `labeled_only` the points of class above 0."""
     if fmt not in FORMATS:
         raise ExportError(f"Unknown format {fmt!r}: choose one of {', '.join(FORMATS)}")
     annotation = api.pointcloud.annotation.download(cloud.id)
     octree = (cloud.meta or {}).get("octree")
-    if octree:
-        revision = octree.get("treeRevision")
-        if not isinstance(revision, str) or not FILE_NAME.match(revision):
-            raise ExportError(f'Point cloud "{cloud.name}" has no tree revision')
-        plan = plan_figures(annotation, labels, revision)
-        need = cells_need(f.file for f in plan.figures)
-        limit = memory_limit()
-        sly.logger.info(
-            f"{cloud.name}: {len(plan.figures)} figures, {need.figures} cell files, {need.cells:,} cells "
-            f"(~{need.bytes / 2**20:,.0f} MiB once read); the task may use "
-            + (f"{limit / 2**30:.1f} GiB" if limit else "an unknown amount of memory")
-        )
-        check_cells_memory(cloud.name, need, limit)
-        cells = download_cells(api, cloud.id, revision, [f.file for f in plan.figures])
-        figures = [{"cells": cells[f.file["hash"]], "class": f.index, "instance": f.instance} for f in plan.figures]
-        served = ServedArtifacts(api, cloud.id, revision)
-        bar, report = progress_bar(cloud.name, int(octree.get("pointCount") or 0))
-        summary = run_engine(
-            lambda token: spc.export_points(
-                served.read, revision, output, figures, format=fmt, threads=threads, readers=readers, progress=report, cancel=token
-            )
-        )
-        bar.close()
-        summary["http"] = {"requests": served.requests, "bytes": served.bytes}
-        return Result(output, summary, plan, streamed=True)
-
-    plan = plan_figures(annotation, labels, None)
-    figures = [{"indices": f.indices, "class": f.index, "instance": f.instance} for f in plan.figures]
     scratch = Path(tempfile.mkdtemp(prefix="cloud-", dir=work_dir))
     try:
-        suffix = Path(cloud.name).suffix.lower()
-        source = scratch / f"cloud{suffix if suffix in POINT_CLOUD_EXTENSIONS else '.pcd'}"
-        api.pointcloud.download_path(cloud.id, str(source))
-        # Exact positions: the pack's grid reproduces the file's coordinates (precision 0).
-        packed = run_engine(
-            lambda token: spc.ingest(str(source), scratch / "pack", precision=0, threads=threads, cancel=token)
-        )
-        source.unlink()
-        bar, report = progress_bar(cloud.name, int(packed["pointCount"]))
-        summary = run_engine(
-            lambda token: spc.export_points(
-                scratch / "pack", packed["treeRevision"], output, figures, format=fmt, threads=threads, progress=report, cancel=token
+        target = scratch / f"every-point.{fmt}" if labeled_only else output
+        if octree:
+            revision = octree.get("treeRevision")
+            if not isinstance(revision, str) or not FILE_NAME.match(revision):
+                raise ExportError(f'Point cloud "{cloud.name}" has no tree revision')
+            plan = plan_figures(annotation, labels, revision)
+            need = cells_need(f.file for f in plan.figures)
+            limit = memory_limit()
+            sly.logger.info(
+                f"{cloud.name}: {len(plan.figures)} figures, {need.figures} cell files, {need.cells:,} cells "
+                f"(~{need.bytes / 2**20:,.0f} MiB once read); the task may use "
+                + (f"{limit / 2**30:.1f} GiB" if limit else "an unknown amount of memory")
             )
+            check_cells_memory(cloud.name, need, limit)
+            cells = download_cells(api, cloud.id, revision, [f.file for f in plan.figures])
+            figures = [{"cells": cells[f.file["hash"]], "class": f.index, "instance": f.instance} for f in plan.figures]
+            served = ServedArtifacts(api, cloud.id, revision)
+            bar, report = progress_bar(f"Exporting {cloud.name}", int(octree.get("pointCount") or 0))
+            summary = run_engine(
+                lambda token: spc.export_points(
+                    served.read, revision, target, figures, format=fmt, threads=threads, readers=readers, progress=report, cancel=token
+                )
+            )
+            bar.close()
+            del cells, figures  # their memory is free for the copy of the labelled points
+            summary["http"] = {"requests": served.requests, "bytes": served.bytes}
+        else:
+            plan = plan_figures(annotation, labels, None)
+            figures = [{"indices": f.indices, "class": f.index, "instance": f.instance} for f in plan.figures]
+            suffix = Path(cloud.name).suffix.lower()
+            source = scratch / f"cloud{suffix if suffix in POINT_CLOUD_EXTENSIONS else '.pcd'}"
+            api.pointcloud.download_path(cloud.id, str(source))
+            # Exact positions: the pack's grid reproduces the file's coordinates (precision 0).
+            packed = run_engine(
+                lambda token: spc.ingest(str(source), scratch / "pack", precision=0, threads=threads, cancel=token)
+            )
+            source.unlink()
+            bar, report = progress_bar(f"Exporting {cloud.name}", int(packed["pointCount"]))
+            summary = run_engine(
+                lambda token: spc.export_points(
+                    scratch / "pack", packed["treeRevision"], target, figures, format=fmt, threads=threads, progress=report, cancel=token
+                )
+            )
+            bar.close()
+            shutil.rmtree(scratch / "pack")
+            summary["records"] = packed["recordCount"]
+        result = Result(
+            output, summary, plan, bool(octree), summary["pointCount"], summary["size"], summary["classes"], summary["seconds"]
         )
-        bar.close()
-        summary["records"] = packed["recordCount"]
-        return Result(output, summary, plan, streamed=False)
+        if labeled_only:
+            keep_labeled(result, target, fmt, cloud.name)
+        return result
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
 
 
+def keep_labeled(result: Result, every: Path, fmt: str, name: str) -> None:
+    """Narrows `result` to the points of class above 0, copied from `every`, the engine's file of every point, into
+    `result.path` (`every` itself becomes it when every point is labelled)."""
+    started = time.monotonic()
+    total = result.summary["pointCount"]
+    result.classes = [c for c in result.classes if c["class"] != UNLABELED]
+    result.points = sum(c["points"] for c in result.classes)
+    if result.points == total:
+        if result.path.exists():
+            raise ExportError(f"{result.path.name} already exists")
+        every.rename(result.path)
+    else:
+        bar, report = progress_bar(f"Keeping the labelled points of {name}", total)
+        result.size = run_engine(
+            lambda token: copy_labeled(
+                every, result.path, fmt, result.points, progress=lambda done: report("labelled", done, total), cancelled=lambda: token.is_cancelled
+            )
+        )
+        bar.close()
+        every.unlink()
+    result.seconds += time.monotonic() - started
+
+
 def describe(result: Result, labels: Mapping[int, ClassLabel], cloud: Any) -> Dict[str, Any]:
-    """The report entry of one exported point cloud."""
+    """The report entry of one exported point cloud: `points`, `size` and `classes` are the file's, the other counts
+    the whole cloud's."""
     s = result.summary
     report = {
         "pointCloudId": cloud.id,
@@ -258,19 +299,20 @@ def describe(result: Result, labels: Mapping[int, ClassLabel], cloud: Any) -> Di
         "streamed": result.streamed,
         "file": result.path.name,
         "format": s["format"],
-        "size": s["size"],
-        "points": s["pointCount"],
+        "size": result.size,
+        "points": result.points,
+        "totalPoints": s["pointCount"],
         "labeledPoints": s["labeledPoints"],
         "unlabeledPoints": s["unlabeledPoints"],
         "overlapPoints": s["overlapPoints"],
-        "classes": class_counts(s["classes"], labels),
+        "classes": class_counts(result.classes, labels),
         "objects": [
             {"figureId": f.figure_id, "objectId": f.object_id, "class": labels[f.class_id].name, "index": f.index,
              "instance": f.instance, "points": points}
             for f, points in zip(result.plan.figures, s["figures"])
         ],
         "attributes": s["attributes"],
-        "seconds": round(s["seconds"], 1),
+        "seconds": round(result.seconds, 1),
     }
     if result.plan.skipped:
         report["skippedFigures"] = result.plan.skipped

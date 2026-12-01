@@ -9,8 +9,9 @@ on:
 permissions:
   contents: read
 jobs:
-  # The pure-Python tests (class mapping, figure priority, settings, memory bound). tests/test_export.py needs the
-  # private engine and is skipped here. A GitHub-hosted runner: pull requests from forks run here.
+  # The tests without the platform (class mapping, figure priority, settings, memory bound, the copy of the labeled
+  # points with dev_requirements.txt's laspy and lazrs). tests/test_export.py needs the private engine and is skipped
+  # here. A GitHub-hosted runner: pull requests from forks run here.
   Tests:
     runs-on: ubuntu-latest
     steps:
@@ -19,5 +20,5 @@ jobs:
           persist-credentials: false
       - run: |
           python3 -m venv /tmp/venv
-          /tmp/venv/bin/python -m pip install --quiet pytest==9.2.0
+          /tmp/venv/bin/python -m pip install --quiet pytest==9.2.0 $(grep -E '^(laspy|lazrs)\b' dev_requirements.txt)
           /tmp/venv/bin/python -m pytest tests -q -p no:cacheprovider

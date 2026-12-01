@@ -242,7 +242,12 @@ def test_class_counts_names_each_index():
 
 
 def test_settings_from_the_modal():
-    assert Settings.from_env({}) == Settings("laz", {})
-    assert Settings.from_env({"modal.state.format": " PLY ", "modal.state.classIndices": "pallet: 21"}) == Settings("ply", {"pallet": 21})
+    assert Settings.from_env({}) == Settings("laz", {}, labeled_only=True), "only the labelled points by default"
+    assert Settings.from_env(
+        {"modal.state.format": " PLY ", "modal.state.classIndices": "pallet: 21", "modal.state.points": " All "}
+    ) == Settings("ply", {"pallet": 21}, labeled_only=False)
+    assert Settings.from_env({"modal.state.points": "labeled"}).labeled_only
     with pytest.raises(ValueError, match="format"):
         Settings.from_env({"modal.state.format": "xyz"})
+    with pytest.raises(ValueError, match="points"):
+        Settings.from_env({"modal.state.points": "some"})

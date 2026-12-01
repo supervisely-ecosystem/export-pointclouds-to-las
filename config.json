@@ -5,13 +5,14 @@
     "pointclouds",
     "export"
   ],
-  "description": "Every point of each point cloud, at full resolution, with its class and object as one LAS, LAZ or PLY file",
-  "docker_image": "supervisely/export-pointclouds-to-las:6.74.62-0.1.0",
+  "description": "The labeled points (or every point) of each point cloud, at full resolution, with their class and object as one LAS, LAZ or PLY file",
+  "docker_image": "supervisely/export-pointclouds-to-las:6.74.62-0.2.0",
   "min_instance_version": "6.19.0",
   "main_script": "src/main.py",
   "modal_template": "src/modal.html",
   "modal_template_state": {
     "format": "laz",
+    "points": "labeled",
     "classIndices": ""
   },
   "task_location": "workspace_tasks",
