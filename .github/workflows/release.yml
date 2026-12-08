@@ -28,6 +28,7 @@ jobs:
     uses: supervisely-ecosystem/workflows/.github/workflows/build_image_from_template.yml@master
     with:
       image_name: "${{ github.event.repository.name }}"
+      private_cache: true
       dockerfile_template_path: "docker/Dockerfile.tmpl"
       cve_checks: true
       # zstd layers: a smaller download that unpacks faster; agents need Docker 23+ / containerd 1.5+

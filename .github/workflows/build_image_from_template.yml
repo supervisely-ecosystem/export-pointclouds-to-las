@@ -27,6 +27,7 @@ jobs:
     uses: supervisely-ecosystem/workflows/.github/workflows/build_image_from_template.yml@master
     with:
       image_name: "${{ github.event.repository.name }}"
+      private_cache: true
       tag_version: "${{ inputs.tag_version }}"
       dockerfile_template_path: "docker/Dockerfile.tmpl"
       cve_checks: ${{ inputs.enable_cve_checks }}
