@@ -3,7 +3,7 @@
                description="One file per point cloud: each point's class in classification, its object in instance_id">
         <div class="fflex" style="flex-direction: column; align-items: flex-start">
             <el-radio class="radio" v-model="state.format" label="laz">
-                LAZ: compressed LAS 1.4
+                LAZ: compressed LAS 1.4, the smallest file
             </el-radio>
             <el-radio class="radio" v-model="state.format" label="las" style="margin-left: 0;">
                 LAS 1.4: uncompressed, several times larger than LAZ
@@ -14,7 +14,7 @@
         </div>
     </sly-field>
     <sly-field title="Points"
-               description="Which points of each point cloud the file holds">
+               description="Which points of each point cloud the file holds. The file goes to Team Files as it is written; its size does not matter for the agent's disk">
         <div class="fflex" style="flex-direction: column; align-items: flex-start">
             <el-radio class="radio" v-model="state.points" label="labeled">
                 Only labeled points: the points of point cloud segmentation objects

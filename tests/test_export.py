@@ -11,10 +11,16 @@ spc = pytest.importorskip("supervisely_pointcloud")
 
 import laspy  # noqa: E402
 import numpy as np  # noqa: E402
+import supervisely as sly  # noqa: E402
+from team_files import TeamFiles  # noqa: E402
 
+from src import export  # noqa: E402
 from src.export import describe, export_cloud  # noqa: E402
 from src.labels import class_labels  # noqa: E402
+from src.resources import DiskError  # noqa: E402
+from src.settings import Settings  # noqa: E402
 
+CLOUD = NS(id=7, name="small.pcd", meta={}, size=32_000)
 PLY_TYPES = {"double": "d", "float": "f", "uint": "I", "int": "i", "ushort": "H", "short": "h", "uchar": "B", "char": "b"}
 
 
@@ -100,7 +106,7 @@ def test_cloud_file_export_labels_every_point(tmp_path):
     xyz, source, labels, annotation, expected = small_cloud(tmp_path)
     n = len(xyz)
     out = tmp_path / "small.ply"
-    result = export_cloud(FakeApi(annotation, source), NS(id=7, name="small.pcd", meta={}), labels, "ply", out, tmp_path)
+    result = export_cloud(FakeApi(annotation, source), CLOUD, labels, "ply", out, tmp_path)
     rows = read_ply(out)
     assert len(rows) == n
     order = source_order(xyz, rows["x"], rows["y"], rows["z"])
@@ -123,7 +129,7 @@ def test_cloud_file_export_labels_every_point(tmp_path):
     assert not list(tmp_path.glob("cloud-*")), "the downloaded file and its pack are removed"
 
     with pytest.raises(spc.ExportError):
-        export_cloud(FakeApi(annotation, source), NS(id=7, name="small.pcd", meta={}), labels, "ply", out, tmp_path)
+        export_cloud(FakeApi(annotation, source), CLOUD, labels, "ply", out, tmp_path)
     assert out.read_bytes()[:3] == b"ply", "an existing file is kept"
 
 
@@ -132,7 +138,7 @@ def test_cloud_file_export_of_the_labelled_points_only(tmp_path, fmt):
     xyz, source, labels, annotation, expected = small_cloud(tmp_path)
     out = tmp_path / f"small.{fmt}"
     result = export_cloud(
-        FakeApi(annotation, source), NS(id=7, name="small.pcd", meta={}), labels, fmt, out, tmp_path, labeled_only=True
+        FakeApi(annotation, source), CLOUD, labels, fmt, out, tmp_path, labeled_only=True
     )
     if fmt == "ply":
         rows = read_ply(out)
@@ -151,4 +157,41 @@ def test_cloud_file_export_of_the_labelled_points_only(tmp_path, fmt):
     assert report["size"] == out.stat().st_size
     assert report["classes"] == [{"class": 1, "names": ["floor"], "points": 700}, {"class": 21, "names": ["pallet"], "points": 600}]
     assert sum(o["points"] for o in report["objects"]) == 1300
-    assert not list(tmp_path.glob("cloud-*")), "the file of every point is removed"
+    assert not list(tmp_path.glob("cloud-*")), "the downloaded file and its pack are removed"
+
+
+@pytest.mark.parametrize("fmt", ["laz", "las", "ply"])
+@pytest.mark.parametrize("labeled_only", [True, False])
+def test_an_upload_in_parts_stores_the_file(tmp_path, fmt, labeled_only):
+    from src.main import export_to_team_files
+
+    _, source, labels, annotation, _ = small_cloud(tmp_path)
+    local = tmp_path / f"local.{fmt}"
+    export_cloud(FakeApi(annotation, source), CLOUD, labels, fmt, local, tmp_path, labeled_only)
+    server = TeamFiles()
+    api = sly.Api(server.address, "token", ignore_task_id=True)
+    api.pointcloud = FakeApi(annotation, source).pointcloud
+    work = tmp_path / "work"
+    work.mkdir()
+    settings = Settings(format=fmt, labeled_only=labeled_only)
+    remote = f"/export/small.{fmt}"
+    result, info = export_to_team_files(api, CLOUD, labels, settings, 1, remote, work)
+    assert server.files.pop(remote) == local.read_bytes()
+    assert info.path == remote and describe(result, labels, CLOUD)["file"] == f"small.{fmt}"
+    # A storage without parts gets the same file through the local disk.
+    server.fault = lambda route, query: 501 if route.startswith("resumable") else None
+    export_to_team_files(api, CLOUD, labels, settings, 1, remote, work)
+    assert server.files == {remote: local.read_bytes()} and not list(work.iterdir())
+    server.close()
+
+
+def test_too_little_disk_stops_with_what_to_choose(tmp_path, monkeypatch):
+    _, source, labels, annotation, _ = small_cloud(tmp_path)
+    out = tmp_path / "small.ply"
+    monkeypatch.setattr(export, "disk_available", lambda _: 1000)
+    with pytest.raises(DiskError, match="Run the export on an agent with more disk space"):
+        export_cloud(FakeApi(annotation, source), CLOUD, labels, "ply", out, tmp_path)
+    monkeypatch.setattr(export, "CLOUD_FILE_DISK", 0)
+    with pytest.raises(DiskError, match="Choose LAZ, or only labeled points"):
+        export_cloud(FakeApi(annotation, source), CLOUD, labels, "ply", out, tmp_path)
+    assert not out.exists() and not list(tmp_path.glob("cloud-*"))
