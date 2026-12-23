@@ -1,4 +1,4 @@
-"""Export point clouds to LAS / LAZ / PLY: one file per point cloud with every point, its class and its object.
+"""Export point clouds to LAS / LAZ / PLY: one file per point cloud with its points, their class and their object.
 
 Headless task from "Download as" on a point cloud project or dataset. The files go to Team Files under
 `/tmp/supervisely/export/Export point clouds to LAS/<task>_<project id>_<project name>/<dataset path>/`, next to
@@ -19,6 +19,7 @@ import src.workflow as w
 from src.export import describe, export_cloud
 from src.labels import class_labels, mapping_warnings
 from src.settings import Settings
+from src.upload import PartsUpload
 
 RESULT_DIR_NAME = "Export point clouds to LAS"
 REPORT_NAME = "report.json"
@@ -88,6 +89,23 @@ def upload(api: sly.Api, team_id: int, local: Path, remote: str):
     return info
 
 
+def export_to_team_files(api: sly.Api, cloud, labels, settings: Settings, team_id: int, remote: str, work_dir: Path):
+    """Exports a cloud as `remote`: sent as it is written, or through a local file where the storage takes no parts."""
+    points = int(((cloud.meta or {}).get("octree") or {}).get("pointCount") or 0)
+    parts = PartsUpload.open(api, team_id, remote, points)
+    if parts is not None:
+        with parts:
+            result = export_cloud(api, cloud, labels, settings.format, parts, work_dir, labeled_only=settings.labeled_only)
+        return result, parts.info
+    local = work_dir / Path(remote).name
+    local.unlink(missing_ok=True)
+    try:
+        result = export_cloud(api, cloud, labels, settings.format, local, work_dir, labeled_only=settings.labeled_only)
+        return result, upload(api, team_id, local, remote)
+    finally:
+        local.unlink(missing_ok=True)
+
+
 def main() -> None:
     if not sly.is_production():
         load_dotenv("local.env")
@@ -132,17 +150,12 @@ def main() -> None:
             stem = safe(Path(cloud.name).stem)
             name = f"{stem}.{settings.format}" if stem not in names else f"{stem}_{cloud.id}.{settings.format}"
             names.add(stem)
-            local = work_dir / name
-            if local.exists():
-                local.unlink()
             sly.logger.info(f"Exporting {ds_path}/{cloud.name} (id {cloud.id})")
-            try:
-                result = export_cloud(api, cloud, labels, settings.format, local, work_dir, labeled_only=settings.labeled_only)
-                entry = {"dataset": ds_path, **describe(result, labels, cloud)}
-                log_result(entry)
-                info = upload(api, team_id, local, f"{remote_root}{ds_path}/{name}")
-            finally:
-                local.unlink(missing_ok=True)
+            result, info = export_to_team_files(
+                api, cloud, labels, settings, team_id, f"{remote_root}{ds_path}/{name}", work_dir
+            )
+            entry = {"dataset": ds_path, **describe(result, labels, cloud)}
+            log_result(entry)
             entry["teamFilesPath"] = info.path
             reports.append(entry)
             uploaded.append(info)

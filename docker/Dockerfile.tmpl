@@ -87,7 +87,7 @@ RUN --mount=from=requirements-builder,source=/tmp/wheels,target=/tmp/wheels,ro \
   /opt/venv/bin/python -m ensurepip --upgrade; \
   /opt/venv/bin/python -m pip install --no-cache-dir --no-compile --no-index /tmp/wheels/*.whl /tmp/bindings/*.whl; \
   rm -rf /opt/venv/lib/python*/site-packages/supervisely_pointcloud-*.dist-info/sboms; \
-  /opt/venv/bin/python -c "import supervisely, laspy, supervisely_pointcloud as spc; assert spc.__version__ == '0.9.1', spc.__version__; assert laspy.LazBackend.LazrsParallel.is_available()"; \
+  /opt/venv/bin/python -c "import supervisely, supervisely_pointcloud as spc; assert spc.__version__ == '0.9.1', spc.__version__; assert 'labeled_only' in spc.export_points.__text_signature__, 'the app needs supervisely_pointcloud 0.14.1 or later'"; \
   rm -rf \
     /opt/venv/lib/python*/site-packages/pip* \
     /opt/venv/lib/python*/site-packages/setuptools* \

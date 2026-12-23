@@ -26,15 +26,13 @@ per point cloud** with its **labeled points** (default) or **every point**, at f
   `instance_id`. A point no object holds is left out, or, with **All points**, written with class 0, instance 0.
 - The point's own values are kept: colour, intensity and the scan's other attributes (normals, curvature, …).
 - Large streamed point clouds (imported as an octree) are read where Supervisely serves them, labelled by their
-  segmentation objects, and written as they are read: the task holds about 1.4 GB of memory whatever the size of the
-  cloud. A cloud of 728 million points with normals took 2 min 15 s and gave a 9.2 GB LAZ of every point, then the
-  upload.
+  segmentation objects, and sent to Team Files as they are written: the size of the cloud and of the file changes
+  neither the disk nor, beyond about 2 GB, the memory the task needs. A generated scan of 728 million points took
+  10 MB of disk and at most 1.6 GB of memory in every format tried, for a PLY file of 35 GB too.
 - Point cloud files (PCD and the other formats of a regular point cloud project) are exported the same way, labelled
   by the point indices of their segmentation objects.
-- Only labeled points: every point is written first, as for **All points**, then the labelled ones are copied into
-  the file that is uploaded, a few million points at a time (about 350 MB of memory). The copy adds time: 85 s after
-  the engine's 53 s for a streamed cloud of 265 million points with 17 attributes, nearly all of them labelled. A
-  project without point cloud classes stops the export at once: nothing could be labelled.
+- Only labeled points: only the parts of a streamed cloud that hold objects are read. A project without point cloud
+  classes stops the export at once: nothing could be labelled.
 
 Only point cloud segmentation objects (classes of shape `Point Cloud`) label points. Cuboids and other shapes are
 not exported.
@@ -113,14 +111,18 @@ takes that class (editing only the object, such as its tags, changes nothing). T
   is private).
 - A streamed cloud is read by the user who runs the export, with that user's access to the project. A read that
   fails (a dropped connection, an API restart) is retried for up to 10 minutes.
-- The file of each point cloud is written to the task's disk before it is uploaded to Team Files: the agent needs
-  free disk of about the output size (LAS is several times larger than LAZ); with only labeled points, of the file of
-  every point and the labelled one together. Both are removed once uploaded, or when the export or upload fails.
-- The objects of a streamed cloud are held in memory while it is written (8 bytes a cell); the task log shows how
-  many cells they hold, and the export stops with a message before reading them when they would not fit beside the
-  export's own ~2 GB.
-- **Stop** on a Kubernetes agent cancels the export and removes the unfinished file. On a Docker agent, Stop kills
-  the process at once: the unfinished file stays in the task's folder on the agent.
+- A file is uploaded in parts while it is written and appears in Team Files only once it is complete; then every part
+  of the stored file is read back and compared by its SHA-256 with what was sent. A part that fails is sent again for
+  up to 10 minutes. An export that fails or is stopped leaves no file.
+- **Disk.** For a streamed cloud the task keeps only an index of the objects on its disk (8 bytes a cell; the task log
+  shows the size). A point cloud file (PCD, …) is downloaded and unpacked there: about four times its size. When
+  the instance keeps its files in Google Cloud Storage, which does not take parts in any order, the exported file is
+  written to the task's disk first (LAS and PLY are several times larger than LAZ). The export stops with a message
+  that names the size when it does not fit into the free space. A Kubernetes limit on the task's disk is not visible
+  to the task and is not part of that check.
+- **Stop** on a Kubernetes agent cancels the export and discards what was uploaded. On a Docker agent, Stop kills the
+  process at once: the parts sent so far never appear in Team Files, but the storage may keep them until it cleans up
+  unfinished uploads.
 - Objects saved for another version of a streamed point cloud (re-imported since) do not label it; the task log
   counts them.
 
@@ -130,7 +132,7 @@ takes that class (editing only the object, such as its tags, changes nothing). T
   `PROJECT_ID` (or `DATASET_ID`) in `local.env`, and run `python src/main.py` from the repository root with it on
   `PYTHONPATH`. The point cloud engine (`supervisely_pointcloud`) comes from the app's image; it is not on PyPI.
 - Tests: `python -m pytest tests`; the `Tests` workflow runs them on every pull request (`tests/test_export.py` runs
-  only where `supervisely_pointcloud` is installed, so not there). The workflows pull requests trigger run on
+  only where `supervisely_pointcloud` and `laspy[lazrs]` are installed, so not there). The workflows pull requests trigger run on
   GitHub-hosted runners, and pull requests from outside contributors wait for approval.
 - Every release vX.Y.Z runs on its own image, `supervisely/export-pointclouds-to-las:<SDK>-X.Y.Z`, which
   `config.json` names and the Release workflow builds from the release's commit (`docker/Dockerfile.tmpl`; the
